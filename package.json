@@ -1,0 +1,10 @@
+{
+  "name": "self-healing-site",
+  "version": "2.0.0",
+  "description": "Watches your site from Cloudflare, puts broken pages back and holds unexpected changes until you approve them",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "engines": { "node": ">=20" },
+  "scripts": { "board": "node tools/board.mjs", "test": "node tests/run.mjs" }
+}

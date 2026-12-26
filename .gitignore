@@ -1,4 +1,6 @@
+my/
+node_modules/
+.wrangler/
+NOTES.md
+.claude/
 dist/
-place.php
-setup-code.php
-selfheal-data-*/

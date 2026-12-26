@@ -1,18 +1,13 @@
 # Security
 
-The tool can write to your website, so its board is locked down:
+- The board never holds a password or key to your hosting. The helper calls the board, never the other way around.
+- Each site's helper has its own key, which works for that site only. The email and report scripts share one smaller key across your sites. It can read alerts and send in counts and reports, and it can't change a page.
+- The helper writes only inside the site's public folder, only html, css, js, txt and xml files and `.htaccess`, never PHP. It saves a copy before it replaces a file.
+- The helper's folder sits outside the public folder, so visitors can't open it.
+- The board is private and asks for a password. It tells search engines to stay away.
+- `my/` on your computer holds the keys and the password. Never commit or share it.
 
-- Setup needs a one-time code that only someone with access to your files can read.
-- The password is stored as a hash. Eight wrong tries lock that visitor out for 15 minutes.
-- Every button carries a one-time form key, and the session cookie can't be read by scripts or sent from other sites.
-- The board runs no scripts and loads nothing from other sites.
-- It only writes inside your site's folder, never through links, and saves a copy before it changes a file.
-- The backlink check opens only public web addresses, never ones inside the hosting's own network.
-- A button acts only on the exact version of the file you were shown.
-
-Use the board over https.
-
-The tool runs with the same rights as your website. Someone who already controls your hosting account can switch it off. Point an outside uptime checker at `selfheal/health.php`, which answers with an error when the checks stop.
+Whoever controls your Cloudflare account can change what the helper puts on your site. Turn on two-step sign-in there.
 
 ## Reporting a problem
 
