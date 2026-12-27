@@ -4,6 +4,7 @@
 // php report.php [--dry]  (--dry writes nothing and prints the report)
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
 @ini_set('memory_limit', '512M'); @set_time_limit(280);
+umask(022); // visitors must be able to read what is written here
 $dir = getenv('SH_DIR') ?: __DIR__;
 $dry = in_array('--dry', $argv, true);
 $cfg = require "$dir/config.php";
@@ -19,7 +20,12 @@ function call($cfg, $path, $body = null) {
     $r = @file_get_contents($cfg['board'] . $path, false, $c);
     return is_string($r) ? json_decode($r, true) : null;
 }
-function put($f, $s) { return file_put_contents("$f.sbtmp", $s) === strlen($s) && rename("$f.sbtmp", $f); }
+function put($f, $s) {
+    if (!is_string($s) || $s === '') return false;
+    $mode = is_file($f) ? fileperms($f) & 0777 : 0644; $t = "$f.sbtmp";
+    if (@file_put_contents($t, $s) === strlen($s) && @chmod($t, $mode) && @rename($t, $f)) return true;
+    @unlink($t); return false;
+}
 function hidden($html) {
     foreach (preg_match_all('~<meta\b[^>]*>~i', substr($html, 0, 60000), $m) ? $m[0] : [] as $t)
         if (preg_match('~\bname\s*=\s*["\']?(robots|googlebot)\b~i', $t) && preg_match('~\bcontent\s*=\s*["\']?[^"\'>]*\b(noindex|none)\b~i', $t)) return true;
@@ -76,13 +82,14 @@ function own_date($html) {
     return $d;
 }
 function pages($root, $skip, $dirs = false, $html = false) { // url path => file
-    $out = []; $stack = [''];
+    $out = []; $stack = ['']; $real = rtrim((string) realpath($root), '/\\');
     while ($stack) {
         $d = array_pop($stack);
         foreach (@scandir("$root/$d") ?: [] as $f) {
             if ($f[0] === '.') continue;
             $r = $d . $f;
-            if (is_dir("$root/$r")) { if (!in_array($r, $skip, true)) $stack[] = "$r/"; }
+            if (is_dir("$root/$r")) { if (realpath("$root/$r") === $real . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $r) && !in_array($r, $skip, true)) // a linked folder can lead back to itself
+                    $stack[] = "$r/"; }
             elseif (substr($f, -5) === '.html' && $r !== '404.html' && !preg_match('~^google[0-9a-f]+\.html$~', $f)) $out[$r === 'index.html' ? '/' : ($html && $f !== 'index.html' ? "/$r" : (($dirs || $html) && $f === 'index.html' ? '/' . substr($r, 0, -10) : '/' . substr($r, 0, -5)))] = "$root/$r";
         }
     }
@@ -145,12 +152,12 @@ function traffic($s, $file, $from) {
 }
 
 // ---- how people use the pages, from the notes seen.php keeps ----
-const V_DAYS = 28; const V_SHORT = 10; const V_LONG = 60; const V_BACK = 1800;
+const V_DAYS = 28; const V_SHORT = 10; const V_LONG = 60; const V_BACK = 1800; const V_MAX = 200000;
 function middle($a) { if (!$a) return 0; sort($a); $n = count($a); $h = intdiv($n, 2); return (int) round($n % 2 ? $a[$h] : ($a[$h - 1] + $a[$h]) / 2); }
 function visits($s, $dir, $dom) {
     $today = gmdate('Y-m-d'); $first = gmdate('Y-m-d', time() - V_DAYS * 86400); $half = gmdate('Y-m-d', time() - V_DAYS / 2 * 86400);
     $v = []; $per = []; $last = ''; $since = '';
-    foreach (glob("$dir/visits/" . preg_replace('~^www\.~', '', $dom) . '-*.log') ?: [] as $f) {
+    foreach (array_reverse(glob("$dir/visits/" . preg_replace('~^www\.~', '', $dom) . '-*.log') ?: []) as $f) { // newest first
         $day = substr($f, -14, 10);
         if ($day < gmdate('Y-m-d', time() - 60 * 86400)) { @unlink($f); continue; }
         $since = $since === '' ? $day : min($since, $day); $last = max($last, $day);
@@ -161,7 +168,7 @@ function visits($s, $dir, $dom) {
             if (count($c) !== 11) continue;
             // a page can report more than once (tab switched away and back): the last note has the full count
             $k = "$day|$c[2]|$c[1]";
-            if (!isset($v[$k])) { if (($per["$day|$c[2]"] = ($per["$day|$c[2]"] ?? 0) + 1) > 200) continue; $v[$k] = ['at' => (int) $c[0]]; }
+            if (!isset($v[$k])) { if (count($v) >= V_MAX) continue; if (($per["$day|$c[2]"] = ($per["$day|$c[2]"] ?? 0) + 1) > 200) continue; $v[$k] = ['at' => (int) $c[0]]; }
             elseif ((int) $c[6] < $v[$k]['t']) continue;
             $v[$k] = ['at' => $v[$k]['at'], 'd' => $day, 'who' => "$day|$c[2]", 'p' => $c[3], 'src' => same($c[4]), 'b' => (int) $c[5], 't' => (int) $c[6], 's' => (int) $c[7], 'm' => (int) $c[8], 'a' => (int) $c[9], 'n' => $c[10]];
         }
@@ -208,7 +215,9 @@ foreach ($sites as $dom => $s) {
     $info = null; foreach ($board['sites'] ?? [] as $b) if ($b['domain'] === $dom) $info = $b;
     $held = array_flip($info['held_ids'] ?? []);
     $files = pages($root, $s['skip'], !empty($s['dirs']), !empty($s['ends_html']));
-    if (count($files) < 2 || !isset($files['/'])) { echo gmdate('c') . " $dom: page folder looks wrong, nothing done\n"; continue; }
+    // one page is fine, unless there were more last time
+    if (!isset($files['/']) || (count($files) < 2 && ($m['size'] ?? count($m['txt'])) > 1)) { echo gmdate('c') . " $dom: page folder looks wrong, nothing done\n"; continue; }
+    $m['size'] = count($files);
 
     // read every page once
     $noindex = $open = $untagged = $body = $keys = $says = []; $live = array_flip($s['live'] ?? []);
@@ -243,19 +252,19 @@ foreach ($sites as $dom => $s) {
     $m['gone'] = array_map(static fn($d) => $d['n'], $dead);
     $ripe = array_filter($dead, static fn($d) => $d['n'] >= 2);
     $removed = [];
-    $canEdit = array_flip($s['edit']);
+    $canEdit = array_flip($s['edit']); $claim = []; // sitemap file => the changes it carries
     if ($ripe && count($ripe) <= max(5, (int) (count($list) * 0.05))) {
         foreach ($ripe as $p => $d) foreach ($d['in'] as $f) if (isset($canEdit[$f]) || $f === $mine) {
             $q = preg_quote(htmlspecialchars($s['base'] . ($p === '/' ? '/' : $p), ENT_XML1), '~');
             $new = preg_replace("~<url>(?:(?!</url>).)*?<loc>\\s*$q\\s*</loc>(?:(?!</url>).)*?</url>\\s*~s", '', $xml[$f], -1, $c);
-            if ($c === 1 && is_string($new) && strpos($new, '<url>') !== false) { $xml[$f] = $new; $removed[$p] = $d['why']; $touched[$f] = 1; }
+            if ($c === 1 && is_string($new) && strpos($new, '<url>') !== false) { $xml[$f] = $new; $removed[$p] = $d['why']; $claim[$f]['removed'][] = $p; $touched[$f] = 1; }
         }
     } elseif ($ripe) $hold[] = count($ripe) . ' pages in the sitemap are gone or hidden at once, so none were taken out';
 
     // open pages no sitemap lists
     $new = [];
     foreach ($open as $p => $_) {
-        if (isset($list[$p]) || isset($held[$p]) || isset($untagged[$p])) continue;
+        if (!$info || isset($list[$p]) || isset($held[$p]) || isset($untagged[$p])) continue; // without the board nobody knows what is on hold
         $key = filemtime($files[$p]) . '-' . gmdate('Y-m-d');
         if (($m['no'][$p] ?? '') === $key) continue;
         $v = look($s, $p);
@@ -294,7 +303,7 @@ foreach ($sites as $dom => $s) {
         $m['txt'] = array_intersect_key($m['txt'], $keys);
         foreach ($edit as $f) {
             if (!isset($xml[$f])) continue;
-            $new = preg_replace_callback('~<url>.*?</url>~s', static function ($u) use ($s, $open, $held, $says, $m, $f, $mine, &$dated) {
+            $new = preg_replace_callback('~<url>.*?</url>~s', static function ($u) use ($s, $open, $held, $says, $m, $f, $mine, &$dated, &$claim) {
                 if (!preg_match('~<loc>\s*([^<]+?)\s*</loc>~', $u[0], $l)) return $u[0];
                 $loc = html_entity_decode($l[1]); if (strpos($loc, $s['base']) !== 0) return $u[0];
                 $p = substr($loc, strlen($s['base'])) ?: '/';
@@ -303,7 +312,7 @@ foreach ($sites as $dom => $s) {
                 if (!preg_match('~<lastmod>\s*(\d{4}-\d\d-\d\d)[^<]*</lastmod>~', $u[0], $d)) $out = strpos($u[0], '<lastmod') === false ? preg_replace('~</loc>~', "</loc><lastmod>$to</lastmod>", $u[0], 1) : $u[0];
                 elseif ($d[1] < $to) $out = str_replace($d[0], "<lastmod>$to</lastmod>", $u[0]);
                 else return $u[0];
-                if ($out !== $u[0]) $dated[$p] = $to;
+                if ($out !== $u[0]) { $dated[$p] = $to; $claim[$f]['dated'][] = $p; }
                 return $out;
             }, $xml[$f]);
             if (is_string($new) && $new !== $xml[$f] && substr_count($new, '<loc>') === substr_count($xml[$f], '<loc>')) { $xml[$f] = $new; $touched[$f] = 1; }
@@ -332,21 +341,25 @@ foreach ($sites as $dom => $s) {
         foreach ($l[1] as $p) $links[rtrim(absolute($at, $p), '/') ?: '/'] = 1;
     }
     $wait = array_flip($waiting);
-    if ($s['html']) foreach ($open as $p => $_) if (!isset($links[rtrim($p, '/') ?: '/']) && !isset($held[$p]) && !isset($untagged[$p]) && !isset($wait[$p]) && !isset($m['no'][$p]) && ($body[$p] ?? '') !== '') $htmlNew[] = $p;
+    if ($s['html'] && $info) foreach ($open as $p => $_) if (!isset($links[rtrim($p, '/') ?: '/']) && !isset($held[$p]) && !isset($untagged[$p]) && !isset($wait[$p]) && !isset($m['no'][$p]) && ($body[$p] ?? '') !== '') $htmlNew[] = $p;
     $main = "$root/" . $hm['write']; $old = $s['html'] ? (string) @file_get_contents($main) : ''; $page = preg_replace('~<!--sb:new-->.*?<!--/sb:new-->\n?~s', '', $old);
     if ($htmlNew && count($htmlNew) <= 60 && substr_count($page, $hm['before']) >= 1) {
         $li = ''; foreach ($htmlNew as $p) $li .= '<li><a href="' . htmlspecialchars($p) . '">' . htmlspecialchars($body[$p]) . '</a></li>';
         $at = strpos($page, $hm['before']);
         $page = substr($page, 0, $at) . '<!--sb:new-->' . str_replace('{list}', $li, $hm['block']) . "<!--/sb:new-->\n" . substr($page, $at);
     }
+    if (!$info) $page = $old;
     $wrote = [];
     if (!$dry) {
         foreach (array_keys($touched) as $f) {
             if (@simplexml_load_string($xml[$f]) === false) { $hold[] = "$f would not have been valid, so it was left alone"; continue; }
-            if ($xml[$f] !== (string) @file_get_contents("$root/$f")) { if (is_file("$root/$f")) copy("$root/$f", "$dir/last-$f"); if (put("$root/$f", $xml[$f])) $wrote[] = $f; }
+            if ($xml[$f] !== (string) @file_get_contents("$root/$f")) { if (is_file("$root/$f")) copy("$root/$f", "$dir/last-$f"); if (put("$root/$f", $xml[$f])) $wrote[] = $f; else $hold[] = "$f could not be written, so it is as it was"; }
         }
+        // report only what is really in the files now. The rest is tried again next time
+        foreach ($claim as $f => $c) if (!in_array($f, $wrote, true)) { foreach ($c['removed'] ?? [] as $p) unset($removed[$p]); foreach ($c['dated'] ?? [] as $p) unset($dated[$p]); }
+        if (!in_array($mine, $wrote, true)) $added = [];
         // the site's own job may have just rewritten the page: only write over what was read
-        if ($page !== $old && $old !== '' && (string) file_get_contents($main) === $old) { copy($main, "$dir/last-sitemap.html"); if (put($main, $page)) $wrote[] = $hm['write']; }
+        if ($page !== $old && $old !== '' && (string) file_get_contents($main) === $old) { copy($main, "$dir/last-sitemap.html"); if (put($main, $page)) $wrote[] = $hm['write']; else $hold[] = "$hm[write] could not be written, so it is as it was"; }
     }
 
     // visits: read the log again only when the host has added to it
@@ -356,11 +369,16 @@ foreach ($sites as $dom => $s) {
     if ($logs && $key !== $m['logkey']) {
         $all = ['days' => [], 'google' => [], 'lines' => 0, 'bad' => 0, 'last' => ''];
         foreach ($logs as $f) if ($t = traffic($s, $f, gmdate('Y-m-d', time() - 35 * 86400))) {
-            foreach ($t['days'] as $d => $r) $all['days'][$d] = $r;
+            foreach ($t['days'] as $d => $r) foreach ($r as $src => $e) { // a day can be split over two logs
+                $x = &$all['days'][$d][$src]; $x ??= ['n' => 0, 'p' => []]; $x['n'] += $e['n'];
+                foreach ($e['p'] as $p => $n) $x['p'][$p] = ($x['p'][$p] ?? 0) + $n;
+                arsort($x['p']); $x['p'] = array_slice($x['p'], 0, 8, true); unset($x);
+            }
             foreach ($t['google'] as $p => $n) $all['google'][$p] = ($all['google'][$p] ?? 0) + $n;
             $all['lines'] += $t['lines']; $all['bad'] += $t['bad']; $all['last'] = max($all['last'], $t['last']);
         }
-        arsort($all['google']); $m['log'] = $all; $m['logkey'] = $key; $m['landed'] = [];
+        foreach ($all['days'] as &$r) { uasort($r, static fn($a, $b) => $b['n'] <=> $a['n']); $r = array_slice($r, 0, 200, true); } unset($r); // fake sources can't fill the report
+        ksort($all['days']); arsort($all['google']); $m['log'] = $all; $m['logkey'] = $key; $m['landed'] = [];
         // noindexed pages people still reach from Google: pages built on request are looked at in public
         foreach (array_slice($all['google'], 0, 60, true) as $p => $n) {
             if (isset($noindex[$p])) $m['landed'][$p] = $n;
@@ -371,6 +389,8 @@ foreach ($sites as $dom => $s) {
     $tagless = [];
     foreach (array_slice(array_keys($untagged), 0, 80) as $p) { $v = look($s, $p); if ($v['c'] === 200 && !$v['tag']) $tagless[] = $p; }
     foreach ($s['samples'] as $p) { $v = look($s, $p); if ($v['c'] === 200 && !$v['tag']) $tagless[] = $p; }
+    // pages from the visit log: look again, 30 a run, so a fixed page leaves the list
+    foreach (array_slice(array_keys($m['lt'] ?? []), 0, 30) as $p) { $v = look($s, $p); if ($v['c'] === 0 || $v['c'] >= 500) continue; unset($m['lt'][$p]); if ($v['c'] === 200 && !$v['tag']) $m['lt'][$p] = 1; }
     $tagless = array_values(array_unique(array_merge($tagless, array_keys($m['lt'] ?? []))));
 
     $all = $m['log'] ?? ['days' => [], 'last' => '', 'lines' => 0, 'bad' => 0];
@@ -380,9 +400,14 @@ foreach ($sites as $dom => $s) {
         'open_list' => array_slice(array_keys($open), 0, 2000), 'noindex_list' => array_slice(array_keys($noindex), 0, 2000), 'landed' => (object) array_slice($m['landed'] ?? [], 0, 60, true),
         'tag' => $s['tag'], 'tagless' => array_slice($tagless, 0, 200), 'tagless_files' => count($untagged),
         'days' => (object) $all['days'], 'log_to' => $all['last'], 'log_lines' => $all['lines'], 'log_bad' => $all['bad'], 'visits' => is_dir("$dir/visits") ? visits($s, $dir, $dom) : null];
-    if ($dry) { echo json_encode($rep, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n"; continue; }
-    $ans = call($cfg, '/api/report', json_encode($rep));
+    if ($dry) { echo json_encode($rep, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) . "\n"; continue; }
+    foreach ([200, 100, 50, 20, 5, 0] as $top) { // the board takes 3,000,000 characters at most
+        $rep['days'] = (object) array_map(static fn($r) => array_slice($r, 0, $top, true), $all['days']);
+        $send = (string) json_encode($rep, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+        if (strlen($send) < 2900000) break;
+    }
+    $ans = call($cfg, '/api/report', $send);
     echo gmdate('Y-m-d H:i:s') . " $dom: " . count($files) . ' pages, wrote ' . (implode(', ', $wrote) ?: 'nothing') . ', added ' . count($added) . ', removed ' . count($removed) . ', dates moved ' . count($dated) . ', no tag ' . count($tagless) . ', log lines ' . $all['lines'] . ' (' . $all['bad'] . ' unread), board ' . ($ans ? 'ok' : 'NOT reached') . "\n";
     $st[$dom] = $m;
-    put($sf, json_encode($st));
+    if (!put($sf, json_encode($st, JSON_INVALID_UTF8_SUBSTITUTE))) echo gmdate('Y-m-d H:i:s') . " $dom: could not save report-state.json. Is the disk full?\n";
 }

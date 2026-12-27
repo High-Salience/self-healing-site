@@ -21,7 +21,8 @@ function world(link = {}) {
   w.st = () => JSON.parse(w.kv.get("status:" + D));
   w.run = async (hours = 0) => { clock += hours * 3600000; await w.req("/api/run?domain=" + D, { method: "POST", headers: { Authorization: "Bearer api" } }); return w.st(); };
   w.runs = async (n, h = 1) => { let s; for (let i = 0; i < n; i++) s = await w.run(h); return s; };
-  w.press = async (f) => { const c = await w.req("/login", { method: "POST", body: new URLSearchParams({ password: "pw" }) }); return (await w.req("/act", { method: "POST", headers: { Cookie: c.headers.get("set-cookie").split(";")[0] }, body: new URLSearchParams({ domain: D, ...f }) })).text(); };
+  w.press = async (f) => { const c = (await w.req("/login", { method: "POST", body: new URLSearchParams({ password: "pw" }) })).headers.get("set-cookie").split(";")[0], x = ((w.st().back || {})[f.path] || {}).seen;
+    const r = await w.req("/act", { method: "POST", headers: { Cookie: c }, body: new URLSearchParams({ domain: D, ...(f.do === "linkok" && x ? { seen: JSON.stringify([x.to, x.nf, x.ni, x.text]) } : {}), ...f }) }); return (await w.req(r.headers.get("location"), { headers: { Cookie: c + "; " + r.headers.get("set-cookie").split(";")[0] } })).text(); };
   return w;
 }
 const msgs = (s) => (s.alerts || []).map((a) => a.msg).join(" | "), rec = (s) => s.back[B];
@@ -57,4 +58,8 @@ for (const [name, set, k, re, runs, h] of [
 { const w = world(); await w.run(); w.dead = true; await w.run(24); w.dead = false; w.status = 403; const s = await w.runs(4, 20); ok("no answer then shut out is not lost", rec(s).k === "blocked" && !(s.alerts || []).length, rec(s)); }
 { const w = world(); w.kv.set("links:" + D, "{broken"); const s = await w.run(); ok("a broken list can't stop the board", s.lastRun && s.linksErr, s.linksErr); }
 { const w = world({ url: B + '"><script>x</script>', note: "<b>" }); await w.run(); ok("addresses are escaped", !(await w.press({ do: "x" })).includes("<script>x")); }
+{ const fd = (k, r, t) => L.fold(r, { k, why: k }, t), H = 3600000; let r = null, t = 0; const ev = []; for (const k of ["gone", "gone", "gone", "down", "ok"]) { const o = fd(k, r, (t += 2 * H)); r = o.rec; ev.push(o.event); } ok("lost, then down, then fine: told lost once and fine once", ev.join() === ",,lost,,back", ev); }
+{ const l = L.linksTo("\u0130".repeat(8) + '<a href="https://test.example/x">t</a>', [D]); ok("Turkish letters don't hide a link", l.length === 1 && l[0].text === "t", l); }
+{ const w = world(); await w.run(); w.page = doc('<a href="https://test.example/other">our page</a>'); await w.run(24); await w.runs(3); const old = JSON.stringify(["https://test.example/other", false, false, "our page"]); w.page = doc('<a href="https://test.example/third">our page</a>'); await w.run(24);
+  const pg = await w.press({ do: "linkok", path: B, seen: old }); ok("keeping a link that changed again is refused", /link changed again/.test(pg) && JSON.parse(w.kv.get("links:" + D)).links[0].want.to === T); }
 Date.now = real; console.log(pass + " passed, " + fail + " failed"); process.exit(fail ? 1 : 0);

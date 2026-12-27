@@ -1,14 +1,9 @@
 // Links to you: checks pages on other people's sites that link to one of your sites.
 // Used by the Worker and by tools/board.mjs, so both read a page the same way.
-import { blocksIndex } from "./lib.js";
+import { attr, blocksIndex, plainRobots, unent } from "./lib.js";
 
 const HOUR = 3600000;
 export const UA = "Mozilla/5.0 (compatible; SelfHealingSite/2.0; +https://github.com/High-Salience/self-healing-site)";
-const unent = (s) => s.replace(/&amp;|&#0?38;/g, "&").replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&#x2f;|&#0?47;/gi, "/").replace(/&nbsp;/g, " ");
-const attr = (tag, name) => {
-  const m = tag.match(new RegExp("[\\s\"']" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))", "i"));
-  return m ? unent(m[1] ?? m[2] ?? m[3] ?? "").trim() : null;
-};
 export const hostOf = (u) => ((String(u).match(/^(?:https?:)?\/\/([^/?#:]+)/i) || [])[1] || "").toLowerCase().replace(/^www\./, "");
 // one spelling for the same address: no scheme, www, query, fragment or last slash
 export const plain = (u) => { const m = String(u).match(/^(?:https?:)?\/\/([^/?#]+)([^?#]*)/i); return m ? (m[1].toLowerCase().replace(/^www\./, "") + m[2]).replace(/\/+$/, "") : ""; };
@@ -16,7 +11,8 @@ export const plain = (u) => { const m = String(u).match(/^(?:https?:)?\/\/([^/?#
 // every link in the page to one of your domains
 export function linksTo(html, hosts) {
   html = html.replace(/<!--[\s\S]*?-->/g, "").replace(/<(script|template)\b[\s\S]*?<\/\1\s*>/gi, "");
-  const low = html.toLowerCase(), seen = new Set(), out = [];
+  // only A to Z: other letters can get longer in lower case, and then the places no longer match
+  const low = html.replace(/[A-Z]+/g, (x) => x.toLowerCase()), seen = new Set(), out = [];
   for (const h of hosts) for (let i = low.indexOf(h); i >= 0; i = low.indexOf(h, i + h.length)) {
     const a = low.lastIndexOf("<a", i);
     if (a < 0 || seen.has(a) || !/\s/.test(low[a + 2] || "")) continue;
@@ -55,7 +51,7 @@ export async function readBacklink(link, domain, hosts, get = fetch) {
     if (/\/cgi-sys\/suspendedpage/i.test(end) || /<title>\s*(account|site|website) (has been )?suspended/i.test(html)) return { s: "down", code, err: "the site's hosting is suspended" };
     const links = linksTo(html, hosts), robots = robotsOf(html) + " " + (r.headers.get("X-Robots-Tag") || "");
     if (!links.length && (code === 202 || html.length < 1500 || (WALL.test(html) && html.length < 60000) || buf.byteLength > 3000000)) return { s: "blocked", code };
-    if (/\bnofollow\b|\bnone\b/i.test(robots)) for (const l of links) l.nf = true;
+    if (/\bnofollow\b|\bnone\b/i.test(plainRobots(robots))) for (const l of links) l.nf = true;
     return { s: links.length ? "ok" : "gone", code, links: links.slice(0, 40), ni: blocksIndex(robots), end: plain(end) === plain(link.url) ? "" : end };
   } catch (e) {
     return { s: "down", code: 0, err: e && e.name === "AbortError" ? "timed out" : "no answer" };
@@ -81,13 +77,14 @@ export function verdict(link, res) {
 }
 
 // Fold one reading into the record. Returns "lost", "back" or "" so the caller can log and email it.
+// Once you were told, a problem of another kind on the same link is not a new email.
 // A problem counts after 3 readings in a row an hour apart; a page that is down gets half a day first.
 export function fold(prev, v, now) {
   const t = new Date(now).toISOString(), p = prev || {};
   if (v.k === "blocked") return { rec: { ...p, k: p.told ? p.k : "blocked", why: p.told ? p.why : v.why, f: p.told ? p.f : 0, t, b: (p.b || 0) + 1, next: now + 24 * HOUR }, event: "" };
   if (v.k === "ok") return { rec: { k: "ok", t, ok: t, f: 0, next: now + 23 * HOUR, seen: v.seen }, event: p.told ? "back" : "" };
   const same = p.bad === v.k;
-  const rec = { ok: p.ok, k: v.k, bad: v.k, why: v.why, t, f: same ? (p.f || 0) + 1 : 1, since: same ? p.since : t, seen: v.seen, told: same ? p.told : 0, next: now + 55 * 60000 };
+  const rec = { ok: p.ok, k: v.k, bad: v.k, why: v.why, t, f: same ? (p.f || 0) + 1 : 1, since: same ? p.since : t, seen: v.seen, told: p.told || 0, next: now + 55 * 60000 };
   let event = "";
   if (!rec.told && rec.f >= 3 && (v.k !== "down" || now - Date.parse(rec.since) >= 12 * HOUR)) { rec.told = 1; event = "lost"; }
   if (rec.told) rec.next = now + 23 * HOUR;

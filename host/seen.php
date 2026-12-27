@@ -23,10 +23,11 @@
         $dir = __DIR__ . '/visits'; $day = gmdate('Y-m-d');
         if (!is_dir($dir) && !@mkdir($dir, 0700)) return;
         $sf = "$dir/secret.txt"; $sec = (string) @file_get_contents($sf);
-        if (strpos($sec, $day) !== 0) { $sec = $day . ' ' . bin2hex(random_bytes(16)); @file_put_contents($sf, $sec, LOCK_EX); @chmod($sf, 0600); }
+        if (strpos($sec, $day) !== 0) { $sec = $day . ' ' . bin2hex(random_bytes(16)); @file_put_contents($sf, $sec, LOCK_EX); @chmod($sf, 0600);
+            foreach (glob("$dir/*.log") ?: [] as $x) if (substr($x, -14, 10) < gmdate('Y-m-d', time() - 60 * 86400)) @unlink($x); } // once a day
         $who = substr(hash('sha256', $sec . '|' . ($_SERVER['HTTP_CF_CONNECTING_IP'] ?? $_SERVER['REMOTE_ADDR'] ?? '') . '|' . $ua), 0, 10);
         $f = "$dir/$host-$day.log";
-        if (@filesize($f) > 8000000) return; // a flood stops here, it never fills the disk
+        if (@filesize($f) > 1000000) return; // a flood stops here, it never fills the disk
         @file_put_contents($f, implode("\t", [time(), $s('i'), $who, $s('p'), $src, $n('b', 1), $n('t', 7200), $n('s', 100), $n('m', 1), $n('a', 1), $next]) . "\n", FILE_APPEND | LOCK_EX);
     } catch (\Throwable $e) {
     }

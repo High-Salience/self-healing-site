@@ -15,12 +15,12 @@ function join_url($base, $to) { // where a redirect leads
     if ($to !== '' && $to[0] === '/') return $m[1] . $m[2] . $to;
     return $m[1] . $m[2] . ($to !== '' && $to[0] === '?' ? $m[3] : preg_replace('~[^/]*$~', '', $m[3] ?: '/')) . $to;
 }
-function open_web($url) { // only addresses on the public internet, never the hosting's own network
-    if (getenv('SELFHEAL_LOCAL')) return true;
+function open_web($url) { // only addresses on the public internet, never the hosting's own network. Returns the checked address, or false
+    if (getenv('SELFHEAL_LOCAL')) return '';
     $h = (string) parse_url($url, PHP_URL_HOST); if ($h === '' || $h[0] === '[') return false;
-    $ips = filter_var($h, FILTER_VALIDATE_IP) ? [$h] : (gethostbynamel($h) ?: []);
+    $ips = filter_var($h, FILTER_VALIDATE_IP) ? [$h] : (@gethostbynamel($h) ?: []);
     foreach ($ips as $ip) if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) return false;
-    return true;
+    return $ips ? $ips[0] : null; // null = nobody knows that name
 }
 
 // every link on the page: ['to', 'nf', 'text']
@@ -39,8 +39,8 @@ function links_in($html, $base) {
 function link_read($url, $host, $text = '') {
     $at = $url;
     for ($i = 0; ; $i++) {
-        if (!open_web($at)) return ['s' => 'down', 'why' => 'the page sits on a private address'];
-        $r = fetch($at, true); $to = in_array($r['c'], [301, 302, 303, 307, 308], true) ? header_of($r, 'Location') : ''; if ($to === '') break;
+        $ip = open_web($at); if (!is_string($ip)) return ['s' => 'down', 'why' => $ip === null ? 'the page doesn\'t open, its site can\'t be found' : 'the page sits on a private address'];
+        $r = fetch($at, true, $ip); $to = in_array($r['c'], [301, 302, 303, 307, 308], true) ? header_of($r, 'Location') : ''; if ($to === '') break;
         $at = preg_replace('~#.*~s', '', join_url($at, $to)); if ($i >= 5 || $at === '') return ['s' => 'down', 'why' => 'the page redirects in circles'];
     }
     $c = $r['c']; $b = $r['b'];
@@ -51,7 +51,7 @@ function link_read($url, $host, $text = '') {
     $all = links_in($b, $at); if ($all === null) return ['s' => 'blocked', 'why' => 'the page could not be read'];
     $ours = array_values(array_filter($all, static function ($l) use ($host) { return host_of($l['to']) === $host; }));
     if (!$ours && ($c === 202 || strlen($b) < 500 || strlen($b) >= 3000000 || (strlen($b) < 60000 && preg_match(LINK_WALL, $b)))) return ['s' => 'blocked', 'why' => 'that site showed the tool an empty page or a robot check'];
-    $robots = header_of($r, 'X-Robots-Tag'); preg_match_all('~<meta\b[^>]*>~i', substr($b, 0, 400000), $m); foreach ($m[0] as $t) if (preg_match('~^(robots|googlebot)$~i', (string) attr($t, 'name'))) $robots .= ' ' . attr($t, 'content');
+    $robots = robots_of($r); preg_match_all('~<meta\b[^>]*>~i', substr($b, 0, 400000), $m); foreach ($m[0] as $t) if (preg_match('~^(robots|googlebot)$~i', (string) attr($t, 'name'))) $robots .= ' ' . attr($t, 'content');
     if (preg_match('~\b(nofollow|none)\b~i', $robots)) foreach ($ours as &$l) $l['nf'] = true; unset($l);
     if ($ours) return ['s' => 'ok', 'links' => array_slice($ours, 0, 40), 'ni' => blocks_index($robots)];
     $now = ''; if ($text !== '' && $text !== '(picture)') foreach ($all as $l) if ($l['text'] === $text && host_of($l['to']) !== '' && host_of($l['to']) !== host_of($at)) { $now = $l['to']; break; }
@@ -120,7 +120,7 @@ function links_add($s, &$st, $text) {
     $all = load('links'); $have = []; foreach ($all as $l) $have[$l['url']] = 1; $n = 0; $no = [];
     foreach (preg_split('~\s+~', trim($text), -1, PREG_SPLIT_NO_EMPTY) as $u) {
         if (!preg_match('~^https?://~i', $u)) $u = "https://$u"; $u = preg_replace('~#.*~s', '', $u);
-        if (strlen($u) > 1000 || !preg_match('~^https?://[a-z0-9.-]+(:\d+)?([/?][^\s"<>\\\\]*)?$~i', $u) || !(strpos(host_of($u), '.') || getenv('SELFHEAL_LOCAL')) || !open_web($u)) { $no[] = short_url($u) . ' isn\'t a web address the tool can open'; continue; }
+        if (strlen($u) > 1000 || !preg_match('~^https?://[a-z0-9.-]+(:\d+)?([/?][^\s"<>\\\\]*)?$~i', $u) || !(strpos(host_of($u), '.') || getenv('SELFHEAL_LOCAL')) || !is_string(open_web($u))) { $no[] = short_url($u) . ' isn\'t a web address the tool can open'; continue; }
         if (host_of($u) === site_host($s)) { $no[] = short_url($u) . ' is your own site'; continue; }
         if (isset($have[$u])) { $no[] = short_url($u) . ' is on the list already'; continue; }
         if (count($all) >= LINKS_MAX) { $no[] = 'the list is full at ' . LINKS_MAX; break; }

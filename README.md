@@ -1,8 +1,10 @@
 # Self-Healing Site
 
-Watches your website from outside, puts broken pages back, and holds unexpected changes until you say they're fine.
+Watches your website from outside, puts missing pages back, and holds unexpected changes until you say they're fine.
 
-It has two parts. A **board** runs on your own free Cloudflare account and opens your pages the way a visitor would. A small **helper** on your site's server puts the approved copy back when a page breaks. The board has no key to your hosting.
+**It is for static sites:** plain HTML files, not WordPress. Repairs need regular web hosting with PHP and cron jobs, such as cPanel. A site hosted on Cloudflare Pages, Netlify, Vercel or GitHub Pages can't use them.
+
+It has two parts. A **board** runs on your own free Cloudflare account and opens your pages the way a visitor would. A small **helper** on your site's server puts the approved copy back when a page goes missing or its server rules are hijacked. The board has no key to your hosting.
 
 ## Set it up with your AI
 
@@ -14,9 +16,9 @@ It does the work and stops when it needs you: signing in to Cloudflare, uploadin
 
 ## What it does
 
-- **Puts broken pages back.** A page has to fail on two checks in a row, so an upload in progress is left alone.
+- **Puts missing pages and hijacked server rules back.** A page has to fail on two checks in a row, so an upload in progress is left alone. A page that is still there but changed is never replaced without you.
 - **Holds changed pages for your OK.** New scripts, spam words, noindex tags, changed canonicals and lost text are marked urgent. You keep the change or put the old page back.
-- **Watches more than pages:** the sitemap, robots.txt, server rules, the style and script files your home page uses, the date your domain runs out, and links to other sites you choose.
+- **Watches more than pages:** the main sitemap, robots.txt, server rules, the first 6 style and script files your home page uses, the date your domain runs out, and links to other sites you choose.
 - **Lists dead addresses visitors still try**, suggests the page they meant, and makes the redirect when you press the button.
 - **Watches your backlinks.** You list the pages that link to you. Each is opened about once a day, and you hear when your link is gone, moved or turned nofollow.
 - **Updates your sitemap**, if you turn that on. Dead pages come out and dates move when a page changes.
@@ -31,7 +33,7 @@ Repairs start switched off. You turn them on after the approved copies have been
 - A free Cloudflare account. Your site does not have to be on Cloudflare.
 - Node 20 or newer on your computer, for the setup.
 
-The board looks at one site every 5 minutes, so up to 3 sites are each checked about every 15 minutes. When a page fails, it looks again 5 minutes later. Cloudflare's free plan is enough for about 5 sites.
+The board looks at one site every 5 minutes, so up to 3 sites are each checked about every 15 minutes. When a page fails, it looks again 5 minutes later. Cloudflare's free plan is enough for 4 sites, or 3 if they have several pages that update themselves every hour.
 
 ## Don't want Cloudflare?
 
@@ -39,7 +41,9 @@ There is a [one-folder version](one-folder/) that runs on your hosting alone: up
 
 ## Updating your site
 
-After each update, tell the board the new pages are yours:
+Added, removed or renamed pages? Run `node tools/board.mjs add example.com` right after the upload, or the board puts pages you deleted back.
+
+After each update, wait 5 minutes so the helper has read the new files, then tell the board they are yours:
 
 ```
 node tools/board.mjs check example.com
